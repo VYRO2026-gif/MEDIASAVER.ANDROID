@@ -21,6 +21,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.yausername.ffmpeg.FFmpeg
+import com.yausername.ffmpeg.FFmpegExecuteResponse
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
@@ -369,6 +370,24 @@ class MainActivity : AppCompatActivity() {
         return File(baseDir, subName).apply { mkdirs() }
     }
 
+    private fun prepareReadableCookiesFile(): File? {
+        val candidates = listOf(
+            File(baseDir, "cookies.txt"),
+            File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "MediaSaver/cookies.txt"),
+            File(cacheDir, "yt_cookies.txt")
+        )
+        val source = candidates.firstOrNull { it.exists() && it.canRead() && it.length() > 0L } ?: return null
+        val staged = File(cacheDir, "yt_cookies.txt")
+        return try {
+            if (source.absolutePath != staged.absolutePath) {
+                source.copyTo(staged, overwrite = true)
+            }
+            if (staged.exists() && staged.canRead() && staged.length() > 0L) staged else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun updateYtDlp() {
         updateBtn.isEnabled = false
         statusText.text = "yt-dlp update ho raha hai..."
@@ -389,85 +408,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun formatSelector(quality: String, relaxedFormat: Boolean): String {
+        if (relaxedFormat) {
+            return when {
+                quality.contains("Audio Only") -> "bestaudio/best"
+                quality.contains("480p") -> "best[height<=480][ext=mp4]/best[height<=480]/best"
+                quality.contains("720p") -> "best[height<=720][ext=mp4]/best[height<=720]/best"
+                quality.contains("1080p") -> "best[height<=1080][ext=mp4]/best[height<=1080]/best"
+                else -> "best[ext=mp4]/best"
+            }
+        }
+        return when (quality) {
+            "Audio Only - MP3 (320kbps)", "Audio Only - MP3 (192kbps)" ->
+                "bestaudio[ext=m4a]/bestaudio/best"
+            "Audio Only - Best Quality (M4A/Opus)" ->
+                "bestaudio/best"
+            "Edit-Ready 1080p (H.264 + AAC)", "Edit-Ready MP4 (H.264 + AAC)" ->
+                "bestvideo[vcodec^=avc][height<=1080][protocol^=http]+bestaudio[acodec^=mp4a][protocol^=http]/bestvideo[vcodec^=avc][height<=1080]+bestaudio[acodec^=mp4a]/best[height<=1080]/best"
+            "4K (2160p) MP4" ->
+                "bestvideo[height<=2160][protocol^=http]+bestaudio[protocol^=http]/bestvideo[height<=2160]+bestaudio/best[height<=2160]/best"
+            "2K (1440p) MP4" ->
+                "bestvideo[height<=1440][protocol^=http]+bestaudio[protocol^=http]/bestvideo[height<=1440]+bestaudio/best[height<=1440]/best"
+            "1080p (Full HD) MP4" ->
+                "bestvideo[height<=1080][protocol^=http]+bestaudio[protocol^=http]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+            "720p (HD) MP4" ->
+                "bestvideo[height<=720][protocol^=http]+bestaudio[protocol^=http]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+            "480p MP4" ->
+                "bestvideo[height<=480][protocol^=http]+bestaudio[protocol^=http]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+            else ->
+                "bestvideo[protocol^=http]+bestaudio[protocol^=http]/bestvideo+bestaudio/best"
+        }
+    }
+
     private fun buildRequest(
         cleanUrl: String,
         targetDir: File,
         fileTemplate: String,
         quality: String,
         isIg: Boolean,
-        useTrim: Boolean,
+        cookiesFile: File?,
+        playerClient: String?,
+        relaxedFormat: Boolean,
+        useTrimSections: Boolean,
         startStr: String,
-        endStr: String,
-        useExtractorArgs: Boolean
+        endStr: String
     ): YoutubeDLRequest {
         return YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
             addOption("--no-check-certificate")
             addOption("-o", "${targetDir.absolutePath}/$fileTemplate")
 
-            val cookiesFile = File(baseDir, "cookies.txt")
-            if (cookiesFile.exists() && cookiesFile.length() > 0L) {
+            if (cookiesFile != null && cookiesFile.exists() && cookiesFile.length() > 0L) {
                 addOption("--cookies", cookiesFile.absolutePath)
             }
-            if (!isIg && useExtractorArgs) {
+
+            if (!isIg && !playerClient.isNullOrBlank()) {
                 val poTokenFile = File(baseDir, "po_token.txt")
-                val poToken = if (poTokenFile.exists()) poTokenFile.readText().trim() else ""
-                val extractorArg = if (poToken.isNotEmpty()) {
-                    "youtube:player_client=web_safari,mweb,android;po_token=$poToken"
+                val poToken = if (poTokenFile.exists() && poTokenFile.canRead()) poTokenFile.readText().trim() else ""
+                val arg = if (poToken.isNotEmpty()) {
+                    "youtube:player_client=$playerClient;po_token=$poToken"
                 } else {
-                    "youtube:player_client=web_safari,mweb,android"
+                    "youtube:player_client=$playerClient"
                 }
-                addOption("--extractor-args", extractorArg)
+                addOption("--extractor-args", arg)
             }
 
-            if (useTrim && startStr.isNotEmpty() && endStr.isNotEmpty()) {
+            if (useTrimSections && startStr.isNotEmpty() && endStr.isNotEmpty()) {
                 addOption("--download-sections", "*$startStr-$endStr")
             }
 
+            addOption("-f", formatSelector(quality, relaxedFormat))
+
             when (quality) {
                 "Audio Only - MP3 (320kbps)" -> {
-                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                     addOption("-x")
                     addOption("--audio-format", "mp3")
                     addOption("--audio-quality", "320K")
                 }
                 "Audio Only - MP3 (192kbps)" -> {
-                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
                     addOption("-x")
                     addOption("--audio-format", "mp3")
                     addOption("--audio-quality", "192K")
                 }
-                "Audio Only - Best Quality (M4A/Opus)" -> {
-                    addOption("-f", "bestaudio/best")
-                }
-                "Edit-Ready 1080p (H.264 + AAC)", "Edit-Ready MP4 (H.264 + AAC)" -> {
-                    addOption("-f", "bestvideo[vcodec^=avc][height<=1080]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
-                    addOption("--merge-output-format", "mp4")
-                }
-                "4K (2160p) MP4" -> {
-                    addOption("-f", "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best")
-                    addOption("--merge-output-format", "mp4")
-                }
-                "2K (1440p) MP4" -> {
-                    addOption("-f", "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best")
-                    addOption("--merge-output-format", "mp4")
-                }
-                "1080p (Full HD) MP4" -> {
-                    addOption("-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
-                    addOption("--merge-output-format", "mp4")
-                }
-                "720p (HD) MP4" -> {
-                    addOption("-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best")
-                    addOption("--merge-output-format", "mp4")
-                }
-                "480p MP4" -> {
-                    addOption("-f", "bestvideo[height<=480]+bestaudio/best[height<=480]/best")
-                    addOption("--merge-output-format", "mp4")
-                }
-                else -> {
-                    addOption("-f", "bestvideo+bestaudio/best")
-                    addOption("--merge-output-format", "mp4")
-                }
+                "Audio Only - Best Quality (M4A/Opus)" -> Unit
+                else -> addOption("--merge-output-format", "mp4")
             }
         }
     }
@@ -483,6 +507,47 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun trimWithFfmpegIfNeeded(
+        targetDir: File,
+        startedAtMs: Long,
+        startStr: String,
+        endStr: String
+    ) {
+        if (startStr.isEmpty() || endStr.isEmpty()) return
+        val candidate = targetDir.listFiles()
+            ?.filter { it.isFile && it.lastModified() >= startedAtMs - 3000L && !it.name.contains(".trimmed.") }
+            ?.maxByOrNull { it.lastModified() }
+            ?: return
+
+        val outFile = File(targetDir, "${candidate.nameWithoutExtension}.trimmed.${candidate.extension}")
+        val cmd = listOf(
+            "-y",
+            "-ss", startStr,
+            "-to", endStr,
+            "-i", candidate.absolutePath,
+            "-c", "copy",
+            outFile.absolutePath
+        )
+        val resp: FFmpegExecuteResponse = FFmpeg.getInstance().execute(
+            com.yausername.ffmpeg.FFmpegRequest(cmd)
+        )
+        if (resp.exitCode == 0 && outFile.exists() && outFile.length() > 0L) {
+            candidate.delete()
+            outFile.renameTo(candidate)
+        } else {
+            outFile.delete()
+        }
+    }
+
+    private data class Attempt(
+        val useCookies: Boolean,
+        val playerClient: String?,
+        val relaxedFormat: Boolean,
+        val useTrimSections: Boolean,
+        val needsFfmpegTrim: Boolean,
+        val statusLabel: String
+    )
 
     private fun startDownload() {
         val rawUrl = urlInput.text.toString().trim()
@@ -508,13 +573,17 @@ class MainActivity : AppCompatActivity() {
         val useTrim = trimCheck.isChecked
         val startStr = trimStartInput.text.toString().trim()
         val endStr = trimEndInput.text.toString().trim()
+        val stagedCookies = prepareReadableCookiesFile()
+        val cookieTag = if (stagedCookies != null) "Cookies: OK" else "Cookies: MISSING/UNREADABLE"
 
         cancelRequested = false
         isDownloading = true
         downloadBtn.isEnabled = false
         cancelBtn.isEnabled = true
         progressBar.progress = 0
-        statusText.text = "Downloading -> ${targetDir.name}..."
+        statusText.text = "Downloading -> ${targetDir.name} ($cookieTag)..."
+
+        val startedAtMs = System.currentTimeMillis()
 
         thread {
             try {
@@ -525,25 +594,32 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val attempts = buildList {
-                    add(Triple(useTrim, true, "Downloading -> ${targetDir.name}..."))
-                    if (!isIg) {
-                        add(Triple(useTrim, false, "403/Client fallback — default client try kar raha hai..."))
-                    }
-                    if (useTrim) {
-                        add(Triple(false, true, "Trim section skip — full download try kar raha hai..."))
-                        if (!isIg) {
-                            add(Triple(false, false, "Full download + default client try kar raha hai..."))
+                    if (isIg) {
+                        add(Attempt(stagedCookies != null, null, relaxedFormat = false, useTrimSections = useTrim, needsFfmpegTrim = false, "Downloading -> ${targetDir.name} ($cookieTag)..."))
+                        if (useTrim) {
+                            add(Attempt(stagedCookies != null, null, relaxedFormat = false, useTrimSections = false, needsFfmpegTrim = true, "Trim fallback -> full + FFmpeg..."))
+                        }
+                    } else {
+                        val clients = listOf<String?>(null, "web_safari,mweb", "tv_embedded", "android")
+                        for (client in clients) {
+                            add(Attempt(stagedCookies != null, client, relaxedFormat = false, useTrimSections = useTrim, needsFfmpegTrim = false, "Trying client: ${client ?: "default"} ($cookieTag)..."))
+                        }
+                        for (client in listOf<String?>(null, "web_safari,mweb", "android")) {
+                            add(Attempt(stagedCookies != null, client, relaxedFormat = true, useTrimSections = false, needsFfmpegTrim = useTrim, "Fallback MP4/HTTPS (${client ?: "default"})..."))
+                        }
+                        if (stagedCookies != null) {
+                            add(Attempt(useCookies = false, playerClient = null, relaxedFormat = true, useTrimSections = false, needsFfmpegTrim = useTrim, "Retry without cookies (stale cookie check)..."))
                         }
                     }
                 }
 
                 var lastError: Exception? = null
-                var succeeded = false
+                var succeededAttempt: Attempt? = null
+
                 for ((idx, attempt) in attempts.withIndex()) {
                     if (cancelRequested) break
-                    val (tryTrim, tryExtractorArgs, labelText) = attempt
                     if (idx > 0) {
-                        runOnUiThread { statusText.text = labelText }
+                        runOnUiThread { statusText.text = attempt.statusLabel }
                     }
                     try {
                         val req = buildRequest(
@@ -552,13 +628,15 @@ class MainActivity : AppCompatActivity() {
                             fileTemplate = fileTemplate,
                             quality = quality,
                             isIg = isIg,
-                            useTrim = tryTrim,
+                            cookiesFile = if (attempt.useCookies) stagedCookies else null,
+                            playerClient = attempt.playerClient,
+                            relaxedFormat = attempt.relaxedFormat,
+                            useTrimSections = attempt.useTrimSections,
                             startStr = startStr,
-                            endStr = endStr,
-                            useExtractorArgs = tryExtractorArgs
+                            endStr = endStr
                         )
                         executeRequest(req)
-                        succeeded = true
+                        succeededAttempt = attempt
                         break
                     } catch (ex: Exception) {
                         lastError = ex
@@ -566,8 +644,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                if (!succeeded && lastError != null && !cancelRequested) {
-                    throw lastError
+                if (succeededAttempt == null) {
+                    if (lastError != null && !cancelRequested) throw lastError
+                } else if (succeededAttempt.needsFfmpegTrim && useTrim && !cancelRequested) {
+                    runOnUiThread { statusText.text = "FFmpeg trim kar raha hai..." }
+                    try {
+                        trimWithFfmpegIfNeeded(targetDir, startedAtMs, startStr, endStr)
+                    } catch (_: Exception) {
+                    }
                 }
 
                 runOnUiThread {
@@ -584,7 +668,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: e.message ?: e.javaClass.simpleName
                 runOnUiThread {
-                    statusText.text = if (cancelRequested) "Download Cancelled." else "Error: $msg"
+                    statusText.text = if (cancelRequested) "Download Cancelled." else "Error: $msg ($cookieTag)"
                 }
             } finally {
                 isDownloading = false

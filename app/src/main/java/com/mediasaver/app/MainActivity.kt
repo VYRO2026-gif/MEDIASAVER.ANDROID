@@ -397,7 +397,8 @@ class MainActivity : AppCompatActivity() {
         isIg: Boolean,
         useTrim: Boolean,
         startStr: String,
-        endStr: String
+        endStr: String,
+        useExtractorArgs: Boolean
     ): YoutubeDLRequest {
         return YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
@@ -408,8 +409,15 @@ class MainActivity : AppCompatActivity() {
             if (cookiesFile.exists() && cookiesFile.length() > 0L) {
                 addOption("--cookies", cookiesFile.absolutePath)
             }
-            if (!isIg) {
-                addOption("--extractor-args", "youtube:player_client=android_vr,web_safari,android")
+            if (!isIg && useExtractorArgs) {
+                val poTokenFile = File(baseDir, "po_token.txt")
+                val poToken = if (poTokenFile.exists()) poTokenFile.readText().trim() else ""
+                val extractorArg = if (poToken.isNotEmpty()) {
+                    "youtube:player_client=web_safari,mweb,android;po_token=$poToken"
+                } else {
+                    "youtube:player_client=web_safari,mweb,android"
+                }
+                addOption("--extractor-args", extractorArg)
             }
 
             if (useTrim && startStr.isNotEmpty() && endStr.isNotEmpty()) {
@@ -464,6 +472,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun executeRequest(request: YoutubeDLRequest) {
+        YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
+            val pct = progress.toInt().coerceIn(0, 100)
+            runOnUiThread {
+                if (!cancelRequested) {
+                    progressBar.progress = pct
+                    statusText.text = "Downloading: $pct%"
+                }
+            }
+        }
+    }
+
     private fun startDownload() {
         val rawUrl = urlInput.text.toString().trim()
         if (rawUrl.isEmpty()) {
@@ -504,51 +524,50 @@ class MainActivity : AppCompatActivity() {
                     isInitialized = true
                 }
 
-                val request = buildRequest(
-                    cleanUrl = cleanUrl,
-                    targetDir = targetDir,
-                    fileTemplate = fileTemplate,
-                    quality = quality,
-                    isIg = isIg,
-                    useTrim = useTrim,
-                    startStr = startStr,
-                    endStr = endStr
-                )
+                val attempts = buildList {
+                    add(Triple(useTrim, true, "Downloading -> ${targetDir.name}..."))
+                    if (!isIg) {
+                        add(Triple(useTrim, false, "403/Client fallback — default client try kar raha hai..."))
+                    }
+                    if (useTrim) {
+                        add(Triple(false, true, "Trim section skip — full download try kar raha hai..."))
+                        if (!isIg) {
+                            add(Triple(false, false, "Full download + default client try kar raha hai..."))
+                        }
+                    }
+                }
 
-                try {
-                    YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
-                        val pct = progress.toInt().coerceIn(0, 100)
-                        runOnUiThread {
-                            if (!cancelRequested) {
-                                progressBar.progress = pct
-                                statusText.text = "Downloading: $pct%"
-                            }
-                        }
+                var lastError: Exception? = null
+                var succeeded = false
+                for ((idx, attempt) in attempts.withIndex()) {
+                    if (cancelRequested) break
+                    val (tryTrim, tryExtractorArgs, labelText) = attempt
+                    if (idx > 0) {
+                        runOnUiThread { statusText.text = labelText }
                     }
-                } catch (trimEx: Exception) {
-                    if (cancelRequested || !useTrim) throw trimEx
-                    runOnUiThread {
-                        statusText.text = "Trim section skip — full download try kar raha hai..."
+                    try {
+                        val req = buildRequest(
+                            cleanUrl = cleanUrl,
+                            targetDir = targetDir,
+                            fileTemplate = fileTemplate,
+                            quality = quality,
+                            isIg = isIg,
+                            useTrim = tryTrim,
+                            startStr = startStr,
+                            endStr = endStr,
+                            useExtractorArgs = tryExtractorArgs
+                        )
+                        executeRequest(req)
+                        succeeded = true
+                        break
+                    } catch (ex: Exception) {
+                        lastError = ex
+                        if (cancelRequested) break
                     }
-                    val fallbackReq = buildRequest(
-                        cleanUrl = cleanUrl,
-                        targetDir = targetDir,
-                        fileTemplate = fileTemplate,
-                        quality = quality,
-                        isIg = isIg,
-                        useTrim = false,
-                        startStr = "",
-                        endStr = ""
-                    )
-                    YoutubeDL.getInstance().execute(fallbackReq, processId) { progress, _, _ ->
-                        val pct = progress.toInt().coerceIn(0, 100)
-                        runOnUiThread {
-                            if (!cancelRequested) {
-                                progressBar.progress = pct
-                                statusText.text = "Downloading: $pct%"
-                            }
-                        }
-                    }
+                }
+
+                if (!succeeded && lastError != null && !cancelRequested) {
+                    throw lastError
                 }
 
                 runOnUiThread {

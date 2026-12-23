@@ -78,16 +78,20 @@ class MainActivity : AppCompatActivity() {
     private var libraryFiles: List<File> = emptyList()
 
     private val baseDir: File
-        get {
+        get() {
             val publicDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "MediaSaver"
             )
-            return if (publicDir.mkdirs() || publicDir.exists()) {
-                publicDir
-            } else {
-                File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "MediaSaver").apply { mkdirs() }
+            if (publicDir.exists() || publicDir.mkdirs()) {
+                return publicDir
             }
+            val fallbackDir = File(
+                getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir,
+                "MediaSaver"
+            )
+            fallbackDir.mkdirs()
+            return fallbackDir
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {

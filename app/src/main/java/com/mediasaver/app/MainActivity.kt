@@ -20,7 +20,6 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.FileProvider
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -73,14 +72,23 @@ class MainActivity : AppCompatActivity() {
 
     private var lastAutoMode: String? = null
     private val processId = "mediasaver_dl"
+    private var isInitialized = false
     private var isDownloading = false
+    private var cancelRequested = false
     private var libraryFiles: List<File> = emptyList()
 
     private val baseDir: File
-        get() = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "MediaSaver"
-        ).apply { mkdirs() }
+        get() {
+            val publicDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "MediaSaver"
+            )
+            return if (publicDir.mkdirs() || publicDir.exists()) {
+                publicDir
+            } else {
+                File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "MediaSaver").apply { mkdirs() }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,7 +100,6 @@ class MainActivity : AppCompatActivity() {
         }
         scroll.addView(root)
 
-        // Header
         val title = TextView(this).apply {
             text = "MediaSaver Pro (Android)"
             textSize = 22f
@@ -106,7 +113,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(updateBtn)
 
-        // URL + Paste
         urlInput = EditText(this).apply {
             hint = "YouTube ya Instagram link paste karo..."
             setSingleLine(true)
@@ -119,7 +125,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(pasteBtn)
 
-        // Section Spinner
         root.addView(label("Section:"))
         sourceSpinner = Spinner(this)
         sourceSpinner.adapter = ArrayAdapter(
@@ -129,13 +134,11 @@ class MainActivity : AppCompatActivity() {
         )
         root.addView(sourceSpinner)
 
-        // Quality Spinner
         root.addView(label("Quality:"))
         qualitySpinner = Spinner(this)
         setQualityOptions(isInstagram = false)
         root.addView(qualitySpinner)
 
-        // Prefix + Custom Name
         root.addView(label("Prefix (optional, e.g. Reel_):"))
         prefixInput = EditText(this).apply {
             hint = "e.g. Reel_"
@@ -150,7 +153,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(customNameInput)
 
-        // Trim Options
         trimCheck = CheckBox(this).apply {
             text = "Trim (Start / End)"
         }
@@ -173,7 +175,6 @@ class MainActivity : AppCompatActivity() {
         trimRow.addView(trimEndInput)
         root.addView(trimRow)
 
-        // Progress Bar + Status
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
@@ -187,7 +188,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(statusText)
 
-        // Download + Cancel Buttons
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -206,8 +206,7 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(cancelBtn)
         root.addView(btnRow)
 
-        // Downloaded Files Library
-        root.addView(label("Downloaded Files (Downloads/MediaSaver):"))
+        root.addView(label("Downloaded Files (MediaSaver):"))
         librarySpinner = Spinner(this)
         root.addView(librarySpinner)
 
@@ -230,7 +229,6 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(scroll)
 
-        // Listeners
         urlInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -253,7 +251,6 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        // Share intent auto-fill
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let {
                 urlInput.setText(it)
@@ -262,17 +259,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshLibrary()
+        initEngines()
+    }
 
-        // Init yt-dlp & ffmpeg
+    private fun initEngines() {
         thread {
             try {
-                YoutubeDL.getInstance().init(this)
-                FFmpeg.getInstance().init(this)
+                YoutubeDL.getInstance().init(applicationContext)
+                FFmpeg.getInstance().init(applicationContext)
+                isInitialized = true
                 runOnUiThread {
                     statusText.text = "Ready! Auto folders: Instagram_Reels | YouTube_Videos | YouTube_Audio"
                 }
             } catch (e: Exception) {
-                runOnUiThread { statusText.text = "Init Error: ${e.message}" }
+                isInitialized = false
+                runOnUiThread {
+                    statusText.text = "Init Error: ${e.localizedMessage ?: e.message}"
+                }
             }
         }
     }
@@ -315,7 +318,7 @@ class MainActivity : AppCompatActivity() {
             list
         )
         if (!isInstagram) {
-            qualitySpinner.setSelection(3) // 1080p default
+            qualitySpinner.setSelection(3)
         }
     }
 
@@ -367,12 +370,83 @@ class MainActivity : AppCompatActivity() {
         statusText.text = "yt-dlp update ho raha hai..."
         thread {
             try {
-                YoutubeDL.getInstance().updateYoutubeDL(this)
+                if (!isInitialized) {
+                    YoutubeDL.getInstance().init(applicationContext)
+                    FFmpeg.getInstance().init(applicationContext)
+                    isInitialized = true
+                }
+                YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
                 runOnUiThread { statusText.text = "yt-dlp successfully updated!" }
             } catch (e: Exception) {
-                runOnUiThread { statusText.text = "Update Error: ${e.message}" }
+                runOnUiThread { statusText.text = "Update Error: ${e.localizedMessage ?: e.message}" }
             } finally {
                 runOnUiThread { updateBtn.isEnabled = true }
+            }
+        }
+    }
+
+    private fun buildRequest(
+        cleanUrl: String,
+        targetDir: File,
+        fileTemplate: String,
+        quality: String,
+        useTrim: Boolean,
+        startStr: String,
+        endStr: String
+    ): YoutubeDLRequest {
+        return YoutubeDLRequest(cleanUrl).apply {
+            addOption("--no-playlist")
+            addOption("--no-check-certificate")
+            addOption("-o", "${targetDir.absolutePath}/$fileTemplate")
+
+            if (useTrim && startStr.isNotEmpty() && endStr.isNotEmpty()) {
+                addOption("--download-sections", "*$startStr-$endStr")
+            }
+
+            when (quality) {
+                "Audio Only - MP3 (320kbps)" -> {
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+                    addOption("-x")
+                    addOption("--audio-format", "mp3")
+                    addOption("--audio-quality", "320K")
+                }
+                "Audio Only - MP3 (192kbps)" -> {
+                    addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+                    addOption("-x")
+                    addOption("--audio-format", "mp3")
+                    addOption("--audio-quality", "192K")
+                }
+                "Audio Only - Best Quality (M4A/Opus)" -> {
+                    addOption("-f", "bestaudio/best")
+                }
+                "Edit-Ready 1080p (H.264 + AAC)", "Edit-Ready MP4 (H.264 + AAC)" -> {
+                    addOption("-f", "bestvideo[vcodec^=avc][height<=1080]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
+                    addOption("--merge-output-format", "mp4")
+                }
+                "4K (2160p) MP4" -> {
+                    addOption("-f", "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best")
+                    addOption("--merge-output-format", "mp4")
+                }
+                "2K (1440p) MP4" -> {
+                    addOption("-f", "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best")
+                    addOption("--merge-output-format", "mp4")
+                }
+                "1080p (Full HD) MP4" -> {
+                    addOption("-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
+                    addOption("--merge-output-format", "mp4")
+                }
+                "720p (HD) MP4" -> {
+                    addOption("-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best")
+                    addOption("--merge-output-format", "mp4")
+                }
+                "480p MP4" -> {
+                    addOption("-f", "bestvideo[height<=480]+bestaudio/best[height<=480]/best")
+                    addOption("--merge-output-format", "mp4")
+                }
+                else -> {
+                    addOption("-f", "bestvideo+bestaudio/best")
+                    addOption("--merge-output-format", "mp4")
+                }
             }
         }
     }
@@ -402,6 +476,7 @@ class MainActivity : AppCompatActivity() {
         val startStr = trimStartInput.text.toString().trim()
         val endStr = trimEndInput.text.toString().trim()
 
+        cancelRequested = false
         isDownloading = true
         downloadBtn.isEnabled = false
         cancelBtn.isEnabled = true
@@ -410,80 +485,72 @@ class MainActivity : AppCompatActivity() {
 
         thread {
             try {
-                val request = YoutubeDLRequest(cleanUrl)
-                request.addOption("--no-playlist")
-                request.addOption("-o", "${targetDir.absolutePath}/$fileTemplate")
-
-                if (useTrim && startStr.isNotEmpty() && endStr.isNotEmpty()) {
-                    request.addOption("--download-sections", "*$startStr-$endStr")
+                if (!isInitialized) {
+                    YoutubeDL.getInstance().init(applicationContext)
+                    FFmpeg.getInstance().init(applicationContext)
+                    isInitialized = true
                 }
 
-                when (quality) {
-                    "Audio Only - MP3 (320kbps)" -> {
-                        request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                        request.addOption("-x")
-                        request.addOption("--audio-format", "mp3")
-                        request.addOption("--audio-quality", "320K")
-                    }
-                    "Audio Only - MP3 (192kbps)" -> {
-                        request.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
-                        request.addOption("-x")
-                        request.addOption("--audio-format", "mp3")
-                        request.addOption("--audio-quality", "192K")
-                    }
-                    "Audio Only - Best Quality (M4A/Opus)" -> {
-                        request.addOption("-f", "bestaudio/best")
-                    }
-                    "Edit-Ready 1080p (H.264 + AAC)", "Edit-Ready MP4 (H.264 + AAC)" -> {
-                        request.addOption("-f", "bestvideo[vcodec^=avc][height<=1080]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                    "4K (2160p) MP4" -> {
-                        request.addOption("-f", "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                    "2K (1440p) MP4" -> {
-                        request.addOption("-f", "bestvideo[height<=1440]+bestaudio/best[height<=1440]/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                    "1080p (Full HD) MP4" -> {
-                        request.addOption("-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                    "720p (HD) MP4" -> {
-                        request.addOption("-f", "bestvideo[height<=720]+bestaudio/best[height<=720]/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                    "480p MP4" -> {
-                        request.addOption("-f", "bestvideo[height<=480]+bestaudio/best[height<=480]/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                    else -> {
-                        request.addOption("-f", "bestvideo+bestaudio/best")
-                        request.addOption("--merge-output-format", "mp4")
-                    }
-                }
+                val request = buildRequest(
+                    cleanUrl = cleanUrl,
+                    targetDir = targetDir,
+                    fileTemplate = fileTemplate,
+                    quality = quality,
+                    useTrim = useTrim,
+                    startStr = startStr,
+                    endStr = endStr
+                )
 
-                YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
-                    val pct = progress.toInt().coerceIn(0, 100)
+                try {
+                    YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
+                        val pct = progress.toInt().coerceIn(0, 100)
+                        runOnUiThread {
+                            if (!cancelRequested) {
+                                progressBar.progress = pct
+                                statusText.text = "Downloading: $pct%"
+                            }
+                        }
+                    }
+                } catch (trimEx: Exception) {
+                    if (cancelRequested || !useTrim) throw trimEx
                     runOnUiThread {
-                        if (isDownloading) {
-                            progressBar.progress = pct
-                            statusText.text = "Downloading: $pct%"
+                        statusText.text = "Trim section skip — full download try kar raha hai..."
+                    }
+                    val fallbackReq = buildRequest(
+                        cleanUrl = cleanUrl,
+                        targetDir = targetDir,
+                        fileTemplate = fileTemplate,
+                        quality = quality,
+                        useTrim = false,
+                        startStr = "",
+                        endStr = ""
+                    )
+                    YoutubeDL.getInstance().execute(fallbackReq, processId) { progress, _, _ ->
+                        val pct = progress.toInt().coerceIn(0, 100)
+                        runOnUiThread {
+                            if (!cancelRequested) {
+                                progressBar.progress = pct
+                                statusText.text = "Downloading: $pct%"
+                            }
                         }
                     }
                 }
 
                 runOnUiThread {
-                    progressBar.progress = 100
-                    statusText.text = "Done -> Downloads/MediaSaver/${targetDir.name}"
-                    urlInput.text.clear()
-                    customNameInput.text.clear()
-                    refreshLibrary()
+                    if (cancelRequested) {
+                        statusText.text = "Download Cancelled."
+                    } else {
+                        progressBar.progress = 100
+                        statusText.text = "Done -> ${targetDir.absolutePath}"
+                        urlInput.text.clear()
+                        customNameInput.text.clear()
+                        refreshLibrary()
+                    }
                 }
             } catch (e: Exception) {
+                val msg = e.localizedMessage ?: e.message ?: e.javaClass.simpleName
                 runOnUiThread {
-                    statusText.text = if (!isDownloading) "Download Cancelled." else "Error: ${e.message}"
+                    statusText.text = if (cancelRequested) "Download Cancelled." else "Error: $msg"
                 }
             } finally {
                 isDownloading = false
@@ -496,19 +563,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cancelDownload() {
+        cancelRequested = true
         isDownloading = false
-        YoutubeDL.getInstance().destroyProcessById(processId)
+        try {
+            YoutubeDL.getInstance().destroyProcessById(processId)
+        } catch (_: Exception) {
+        }
         statusText.text = "Cancelling download..."
         cancelBtn.isEnabled = false
     }
 
     private fun refreshLibrary() {
         val exts = setOf("mp4", "mp3", "m4a", "opus", "webm", "mkv", "wav", "aac")
-        libraryFiles = baseDir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase() in exts }
-            .sortedByDescending { it.lastModified() }
-            .take(100)
-            .toList()
+        val root = baseDir
+        libraryFiles = if (root.exists()) {
+            root.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase() in exts }
+                .sortedByDescending { it.lastModified() }
+                .take(100)
+                .toList()
+        } else {
+            emptyList()
+        }
 
         val labels = if (libraryFiles.isEmpty()) {
             listOf("Koi media file nahi mili")

@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
     private var libraryFiles: List<File> = emptyList()
 
     private val baseDir: File
-        get() {
+        get {
             val publicDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "MediaSaver"
@@ -390,6 +390,7 @@ class MainActivity : AppCompatActivity() {
         targetDir: File,
         fileTemplate: String,
         quality: String,
+        isIg: Boolean,
         useTrim: Boolean,
         startStr: String,
         endStr: String
@@ -398,6 +399,14 @@ class MainActivity : AppCompatActivity() {
             addOption("--no-playlist")
             addOption("--no-check-certificate")
             addOption("-o", "${targetDir.absolutePath}/$fileTemplate")
+
+            val cookiesFile = File(baseDir, "cookies.txt")
+            if (cookiesFile.exists() && cookiesFile.length() > 0L) {
+                addOption("--cookies", cookiesFile.absolutePath)
+            }
+            if (!isIg) {
+                addOption("--extractor-args", "youtube:player_client=android_vr,web_safari,android")
+            }
 
             if (useTrim && startStr.isNotEmpty() && endStr.isNotEmpty()) {
                 addOption("--download-sections", "*$startStr-$endStr")
@@ -496,6 +505,7 @@ class MainActivity : AppCompatActivity() {
                     targetDir = targetDir,
                     fileTemplate = fileTemplate,
                     quality = quality,
+                    isIg = isIg,
                     useTrim = useTrim,
                     startStr = startStr,
                     endStr = endStr
@@ -521,6 +531,7 @@ class MainActivity : AppCompatActivity() {
                         targetDir = targetDir,
                         fileTemplate = fileTemplate,
                         quality = quality,
+                        isIg = isIg,
                         useTrim = false,
                         startStr = "",
                         endStr = ""
